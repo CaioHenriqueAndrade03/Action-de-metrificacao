@@ -1,0 +1,156 @@
+name: "Qlty Analysis Action"
+description: "Conducts a quality assessment using Qlty, calculates the corresponding score, and exports the finalized results"
+author: "Project Services Digital Transformation"
+
+inputs:
+  minimum_grade:
+    description: "Minimum acceptable grade for the analysis (A, B, C, D, E)."
+    required: false
+    default: "C"
+
+  fails_on_minimum_grade:
+    description: "Determines whether a process (e.g., validation, assessment, or pipeline step) should be marked as failed if the result falls below a specified minimum grade."
+    required: true
+    default: 'false'
+
+  include_test:
+    description: "Determines whether want to tests to be inspected"
+    required: true
+    default: 'false'
+
+  working_directory:
+    description: "Working directory where the code to analyze is located (e.g., ./web/src)"
+    required: false
+    default: '.'
+
+runs:
+  using: "composite"
+  steps:
+    - name: Checkout Source Code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Installing Qlty
+      shell: bash
+      run: |
+        echo "Installing Qlty..."
+        curl -S https://qlty.sh -o install.sh
+        chmod +x install.sh
+        ./install.sh
+        echo "$HOME/.qlty/bin" >> $GITHUB_PATH
+        ~/.qlty/bin/qlty --version
+    
+    - name: Qlty init
+      shell: bash
+      run: |
+        chmod +x  ~/.qlty/bin/qlty 
+        ~/.qlty/bin/qlty init --no
+        echo "Qlty initialized."
+
+    - name: Enable Qlty Plugins
+      shell: bash
+      run: |
+        echo "Enabling Qlty plugins for Go"
+        qlty plugins enable gofmt
+        qlty plugins enable golangci-lint
+        qlty plugins enable radarlint-go
+
+        echo "Enabling Qlty plugins for Python"
+        qlty plugins enable ruff
+        qlty plugins enable radarlint-python
+        qlty plugins enable mypy
+        qlty plugins enable bandit
+        
+        echo "Enabling Qlty plugins for Kotlin"
+        qlty plugins enable radarlint-kotlin
+        qlty plugins enable checkstyle
+        qlty plugins enable google-java-format
+
+        echo "Enabling Qlty plugins for Front-end"
+        qlty plugins enable eslint
+        qlty plugins enable radarlint
+        qlty plugins enable stylelint
+        qlty plugins enable prettier
+        qlty plugins enable knip
+
+        echo "Enabling Qlty plugins for Others"
+        qlty plugins enable ast-grep
+        qlty plugins enable sqlfluff
+        qlty plugins enable dotenv-linter
+        qlty plugins enable markdownlint
+        qlty plugins enable shellcheck
+        qlty plugins enable hadolint
+        qlty plugins enable actionlint
+        qlty plugins enable osv-scanner
+        qlty plugins enable gitleaks
+        qlty plugins enable semgrep
+        qlty plugins enable trufflehog
+
+    - name: Configure qlty.toml for Smell Analysis
+      shell: bash
+      run: |
+        sed -i '/"\*\*\/config\/\*\*\/",/d; /"\*\*\/db\/\*\*\/",/d' .qlty/qlty.toml
+        if [ "${{ inputs.include_test }}" = "true" ]; then
+          sed -i '/^test_patterns = \[/,/^\]/d' .qlty/qlty.toml
+          echo "Tests included for smells checking."
+        else
+          sed -i '/^\[smells\]/a test_patterns = ["**test/**", "**tests/**"]' .qlty/qlty.toml
+          echo "Tests excluded from smells checking."
+        fi
+
+        WORK_DIR="${{ inputs.working_directory }}"
+        if [ "$WORK_DIR" = "." ]; then
+          echo "Analyzing root directory"
+          if [ -d "app" ]; then
+            echo "Found app directory in root"
+            sed -i 's|^paths = \[.*\]|paths = ["app"]|' .qlty/qlty.toml
+          elif [ -d "api" ]; then
+            echo "Found api directory in root"
+            sed -i 's|^paths = \[.*\]|paths = ["api"]|' .qlty/qlty.toml
+          elif [ -d "src" ]; then
+            echo "Found src directory in root"
+            sed -i 's|^paths = \[.*\]|paths = ["src"]|' .qlty/qlty.toml
+          else
+            echo "Using root directory"
+            sed -i 's|^paths = \[.*\]|paths = ["."]|' .qlty/qlty.toml
+          fi
+        else
+          if [ -d "$WORK_DIR/app" ]; then
+            echo "Found app inside $WORK_DIR"
+            sed -i "s|^paths = \[.*\]|paths = [\"$WORK_DIR/app\"]|" .qlty/qlty.toml
+          elif [ -d "$WORK_DIR/api" ]; then
+            echo "Found api inside $WORK_DIR"
+            sed -i "s|^paths = \[.*\]|paths = [\"$WORK_DIR/api\"]|" .qlty/qlty.toml
+          elif [ -d "$WORK_DIR/src" ]; then
+            echo "Found src inside $WORK_DIR"
+            sed -i "s|^paths = \[.*\]|paths = [\"$WORK_DIR/src\"]|" .qlty/qlty.toml
+          else
+            echo "Analyzing entire $WORK_DIR directory"
+            sed -i "s|^paths = \[.*\]|paths = [\"$WORK_DIR\"]|" .qlty/qlty.toml
+          fi
+        fi
+
+    - name: Generate Qlty Metrics Analysis
+      shell: bash
+      run: |
+        echo "Running qlty metrics..."
+        qlty metrics --all --json > metrics_report.json
+
+    - name: Generate Qlty Smells Analysis
+      shell: bash
+      run: |
+        echo "Running qlty smells analysis..."
+        qlty smells --all --json > smells_report.json
+
+    - name: Analyze Code Quality
+      shell: bash
+      id: quality
+      run: | 
+        chmod +x ${{github.action_path}}/analyze-metrics-and-smells.sh
+        chmod +x ${{github.action_path}}/github-actions-integration.sh
+        ${{github.action_path}}/analyze-metrics-and-smells.sh
+      env:
+        MINIMUM_GRADE: ${{ inputs.minimum_grade }}
+        FAIL_ON_MINIMUM_GRADE: ${{ inputs.fails_on_minimum_grade }}
+        ACTION_PATH: ${{ github.action_path }}
